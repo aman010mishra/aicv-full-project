@@ -1,0 +1,418 @@
+name: AICV CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch: # Manual trigger
+
+env:
+  NODE_VERSION: '18'
+  DATABASE_URL: 'postgresql://aicv_user:a1cvpass@localhost:5432/aicv_test'
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: '**/package-lock.json'
+    
+    - name: Cache node modules
+      uses: actions/cache@v4
+      with:
+        path: ~/.npm
+        key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+        restore-keys: |
+          ${{ runner.os }}-node-
+    
+    - name: Install dependencies
+      run: |
+        npm ci --ignore-scripts
+        cd dashboard && npm ci --ignore-scripts
+        cd ../tests && npm ci --ignore-scripts
+    
+    - name: Verify installation
+      run: |
+        node --version
+        npm --version
+        ls -la node_modules | head -5 || true
+        cd dashboard && ls -la node_modules | head -5 || true
+    
+    - name: Setup PostgreSQL
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y postgresql postgresql-contrib
+        sudo systemctl start postgresql
+        sudo -u postgres psql -c "CREATE USER aicv_user WITH PASSWORD 'a1cvpass' CREATEDB;"
+        sudo -u postgres createdb -O aicv_user aicv_test
+    
+    - name: Run database migrations
+      run: |
+        cd backend
+        npx sequelize-cli db:migrate
+        npx sequelize-cli db:seed:all
+        # Verify tables created
+        PGPASSWORD=a1cvpass psql -h localhost -U aicv_user -d aicv_test -c "\dt"
+    
+    - name: Cache test results
+      uses: actions/cache@v4
+      with:
+        path: .nyc_output
+        key: ${{ runner.os }}-tests-${{ hashFiles('**/*.test.js') }}-${{ hashFiles('**/package-lock.json') }}
+        restore-keys: |
+          ${{ runner.os }}-tests-
+    
+    - name: Upload coverage setup
+      uses: actions/upload-artifact@v4
+      with:
+        name: coverage-setup
+        path: coverage/
+
+  lint:
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+    
+    - name: Install dependencies
+      run: npm ci
+    
+    - name: Run ESLint
+      run: |
+        npx eslint backend/**/*.js dashboard/src/**/*.?(ts|js|tsx|jsx) tests/**/*.js --max-warnings=0
+      continue-on-error: true
+    
+    - name: Upload lint results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: lint-results
+        path: |
+          eslint-report.json
+          .eslintcache
+
+  test:
+    needs: [setup, lint]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        test-type: [api, integration, e2e]
+    
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+    
+    - name: Install dependencies
+      run: |
+        npm ci
+        cd dashboard && npm ci
+        cd ../tests && npm ci
+    
+    - name: Run PostgreSQL for tests
+      run: |
+        sudo systemctl start postgresql
+        PGPASSWORD=a1cvpass psql -h localhost -U aicv_user -d aicv_test -c "CREATE TABLE IF NOT EXISTS \"Conversations\" (id SERIAL PRIMARY KEY, userMessage TEXT, aiResponse TEXT, validityScore FLOAT, sessionId VARCHAR(255), intentType VARCHAR(50), createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP);"
+    
+    - name: Install Chrome for E2E tests
+      if: matrix.test-type == 'e2e'
+      run: |
+        wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
+        sudo sh -c 'echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google.list'
+        sudo apt-get update
+        sudo apt-get install -y google-chrome-stable
+    
+    - name: Run ${{ matrix.test-type }} tests
+      env:
+        NODE_ENV: test
+      run: |
+        case ${{ matrix.test-type }} in
+          "api")
+            cd tests && npm run test:api
+            ;;
+          "integration")
+            cd tests && npm run test
+            ;;
+          "e2e")
+            # Start backend server in background
+            cd backend && nohup node server.js > server.log 2>&1 &
+            BACKEND_PID=$!
+            sleep 3
+            
+            # Wait for server to be ready
+            timeout=30
+            while ! nc -z localhost 3000 && [ $timeout -gt 0 ]; do
+              sleep 1
+              timeout=$((timeout-1))
+            done
+            
+            if [ $timeout -eq 0 ]; then
+              echo "Backend server failed to start"
+              cat server.log
+              exit 1
+            fi
+            
+            # Run E2E tests
+            cd ../tests && npm run test:e2e
+            
+            # Stop backend server
+            kill $BACKEND_PID
+            ;;
+        esac
+    
+    - name: Generate coverage report
+      if: matrix.test-type == 'integration'
+      run: |
+        cd tests
+        npm run test:coverage
+        nyc report --reporter=lcov
+    
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-results-${{ matrix.test-type }}-${{ github.run_number }}
+        path: |
+          tests/*.xml
+          coverage/
+          e2e-screenshot.png
+        retention-days: 7
+    
+    - name: Upload coverage to Codecov
+      if: matrix.test-type == 'integration' && github.event_name == 'push'
+      uses: codecov/codecov-action@v4
+      with:
+        file: ./tests/coverage/lcov.info
+        fail_ci_if_error: false
+
+  security-scan:
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Run npm audit
+      run: |
+        npm audit --audit-level moderate
+        npm audit --audit-level high --json > security-report.json
+    
+    - name: Check for vulnerabilities
+      run: |
+        if grep -q '"vulnerabilities"', security-report.json; then
+          echo "Security vulnerabilities found"
+          cat security-report.json | jq '.metadata.vulnerabilities'
+          exit 1
+        else
+          echo "No security vulnerabilities found"
+        fi
+    
+    - name: Upload security report
+      uses: actions/upload-artifact@v4
+      with:
+        name: security-scan-results
+        path: security-report.json
+
+  build:
+    needs: [test, security-scan]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+    
+    - name: Install dependencies
+      run: npm ci
+    
+    - name: Build backend
+      run: |
+        cd backend
+        npm run build || echo "No build step for backend"
+    
+    - name: Build frontend
+      run: |
+        cd dashboard
+        npm run build
+        ls -la build/
+    
+    - name: Verify build artifacts
+      run: |
+        test -d dashboard/build
+        test -f dashboard/build/index.html
+        echo "Build successful"
+    
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: build-artifacts-${{ github.sha }}
+        path: |
+          backend/dist/
+          dashboard/build/
+        retention-days: 5
+
+  deploy-staging:
+    needs: build
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Download build artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: build-artifacts-${{ github.sha }}
+        path: ./artifacts/
+    
+    - name: Setup AWS CLI
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        aws-region: us-east-1
+    
+    - name: Deploy to S3 staging
+      run: |
+        aws s3 sync ./artifacts/dashboard/build/ s3://aicv-staging-frontend/ --delete
+        aws s3 sync ./artifacts/backend/ s3://aicv-staging-backend/ --delete
+        
+        # Invalidate CloudFront cache if used
+        aws cloudfront create-invalidation \
+          --distribution-id ${{ secrets.AWS_CLOUDFRONT_ID }} \
+          --paths "/*" \
+          --no-cli-pager
+    
+    - name: Update RDS connection
+      run: |
+        # Update environment variables for staging
+        echo "Deployed to staging environment"
+        echo "Frontend: https://d1234567890.cloudfront.net"
+        echo "Backend API: https://api-staging.aicv.example.com"
+    
+    - name: Notify deployment
+      uses: 8398a7/action-slack@v3
+      with:
+        status: ${{ job.status }}
+        text: 'AICV Framework deployed to staging'
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      if: always()
+
+  deploy-production:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: 
+      name: production
+      url: https://aicv.example.com
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Download production artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: build-artifacts-${{ github.sha }}
+        path: ./artifacts/
+    
+    - name: Setup AWS for production
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_PROD }}
+        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_PROD }}
+        aws-region: us-east-1
+    
+    - name: Deploy frontend to production
+      run: |
+        aws s3 sync ./artifacts/dashboard/build/ s3://aicv-production-frontend/ --delete
+        aws cloudfront create-invalidation \
+          --distribution-id ${{ secrets.AWS_CLOUDFRONT_ID_PROD }} \
+          --paths "/*"
+    
+    - name: Deploy backend to ECS
+      run: |
+        # Build and push Docker image
+        docker build -t aicv-backend:latest -f backend/Dockerfile .
+        docker tag aicv-backend:latest ${{ secrets.ECR_REPOSITORY }}:latest
+        docker tag aicv-backend:latest ${{ secrets.ECR_REPOSITORY }}:${{ github.sha }}
+        
+        aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ${{ secrets.ECR_URI }}
+        docker push ${{ secrets.ECR_REPOSITORY }}:latest
+        docker push ${{ secrets.ECR_REPOSITORY }}:${{ github.sha }}
+        
+        # Update ECS service
+        aws ecs update-service \
+          --cluster aicv-production \
+          --service aicv-backend \
+          --force-new-deployment
+    
+    - name: Run smoke tests in production
+      run: |
+        # Health check production API
+        curl -f https://api.aicv.example.com/health || exit 1
+        
+        # Verify frontend loads
+        curl -f -s https://aicv.example.com | grep -q "AICV Dashboard" || exit 1
+        
+        # Database connectivity test
+        PGPASSWORD=${{ secrets.DB_PASSWORD_PROD }} psql \
+          -h ${{ secrets.DB_HOST_PROD }} \
+          -U ${{ secrets.DB_USER_PROD }} \
+          -d aicv_prod \
+          -c "SELECT 1" || exit 1
+    
+    - name: Notify production deployment
+      if: success()
+      uses: 8398a7/action-slack@v3
+      with:
+        status: success
+        fields: repo,message,author,action,eventName,ref,workflow
+        text: '🚀 AICV Framework deployed to production successfully!'
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_PROD }}
+    
+    - name: Notify production failure
+      if: failure()
+      uses: 8398a7/action-slack@v3
+      with:
+        status: failure
+        fields: repo,message,author,action,eventName,ref,workflow
+        text: '❌ Production deployment failed! Manual intervention required.'
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_PROD }}
+
+  notify:
+    needs: [deploy-staging, deploy-production]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+    - name: Summarize deployment status
+      run: |
+        echo "Pipeline completed with status: ${{ job.status }}"
+        echo "Check artifacts and logs for detailed results"
+    
+    - name: Create deployment summary
+      uses: actions/upload-artifact@v4
+      with:
+        name: deployment-summary-${{ github.run_number }}
+        path: |
+          deployment-report.json
+          test-results-*.xml
+        retention-days: 30

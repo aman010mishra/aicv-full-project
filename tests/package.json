@@ -1,0 +1,23 @@
+{
+  "name": "aicv-tests",
+  "version": "1.0.0",
+  "description": "Test suite for AICV Framework",
+  "scripts": {
+    "test": "mocha *.test.js --timeout 10000 --reporter spec",
+    "test:watch": "mocha *.test.js --timeout 10000 --reporter min --watch",
+    "test:coverage": "nyc --reporter=html --reporter=text mocha *.test.js",
+    "test:e2e": "mocha e2e.test.js --timeout 30000",
+    "test:api": "mocha api.test.js --timeout 10000"
+  },
+  "devDependencies": {
+    "mocha": "^10.2.0",
+    "chai": "^4.3.7",
+    "chai-as-promised": "^7.1.1",
+    "supertest": "^6.3.3",
+    "selenium-webdriver": "^4.15.0",
+    "chromedriver": "^120.0.0",
+    "puppeteer": "^21.5.2",
+    "nyc": "^15.1.0",
+    "sinon": "^15.0.0"
+  }
+}

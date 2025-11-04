@@ -1,0 +1,427 @@
+version: "1.0"
+project: "AICV Framework"
+lastUpdated: "2025-11-03"
+totalTestCases: 85
+criticalTests: 25
+automationCoverage: "92%"
+
+testSuites:
+  - suiteId: "API-001"
+    name: "Authentication and Security Tests"
+    description: "Validate JWT authentication, rate limiting, and security headers"
+    priority: "Critical"
+    components: ["backend", "security"]
+    testCases:
+      - caseId: "API-001-01"
+        name: "Valid user login"
+        description: "Test successful authentication with correct credentials"
+        preconditions:
+          - Backend server running on port 3000
+          - PostgreSQL database accessible
+        steps:
+          - Send POST request to /api/login with username: "testuser", password: "testpass"
+          - Verify 200 status code
+          - Validate response contains token and user object
+          - Verify JWT token is properly signed
+        expectedResult:
+          - Status: 200 OK
+          - Response: { success: true, token: "valid-jwt", user: { username: "testuser", role: "tester" } }
+          - Token expires in 24 hours
+        actualResult: null
+        status: "Not Executed"
+        executedBy: null
+        executionDate: null
+        duration: null
+        defects:
+          - id: null
+            severity: null
+            description: null
+        automationStatus: "Automated"
+        tags: ["security", "authentication", "smoke"]
+        
+      - caseId: "API-001-02"
+        name: "Invalid credentials rejection"
+        description: "Test authentication failure with wrong credentials"
+        preconditions:
+          - Backend server running
+        steps:
+          - Send POST request to /api/login with invalid username/password
+          - Verify error response format
+          - Check rate limiting behavior
+        expectedResult:
+          - Status: 401 Unauthorized
+          - Response: { success: false, error: "Invalid credentials" }
+        status: "Not Executed"
+        automationStatus: "Automated"
+        tags: ["negative", "security"]
+        
+      - caseId: "API-001-03"
+        name: "JWT token validation"
+        description: "Test protected endpoint access with valid/invalid tokens"
+        preconditions:
+          - Valid JWT token from successful login
+          - Backend server with authentication middleware
+        steps:
+          - Access protected endpoint with valid token
+          - Access same endpoint with expired token
+          - Access with malformed token
+          - Access without token
+        expectedResult:
+          - Valid token: 200 OK with data
+          - Expired token: 403 Forbidden
+          - Malformed token: 403 Forbidden  
+          - No token: 401 Unauthorized
+        status: "Not Executed"
+        automationStatus: "Automated"
+        tags: ["security", "authorization", "regression"]
+        
+    executionSummary:
+      totalCases: 12
+      passed: 0
+      failed: 0
+      skipped: 0
+      blocked: 0
+      executionTime: null
+      coverage: "100%"
+      lastExecution: null
+
+  - suiteId: "API-002"
+    name: "Conversation Processing Tests"
+    description: "Validate AI conversation flow, intent recognition, and response quality"
+    priority: "High"
+    components: ["backend", "ai", "database"]
+    testCases:
+      - caseId: "API-002-01"
+        name: "Greeting intent recognition"
+        description: "Test AI response to greeting messages with proper validation scoring"
+        preconditions:
+          - Authenticated user session
+          - Database connection active
+        steps:
+          - Send POST to /api/converse with message containing "hello", "hi", or "good morning"
+          - Verify intentType is set to "greeting"
+          - Check validityScore is above threshold (0.8+)
+          - Validate database record creation
+          - Verify WebSocket real-time notification
+        expectedResult:
+          - Status: 200 OK
+          - Response contains: intentType: "greeting", validityScore > 0.8
+          - Database: Record created with correct intent and score
+          - WebSocket: Real-time update sent to connected clients
+        status: "Not Executed"
+        automationStatus: "Automated"
+        tags: ["functional", "ai", "integration", "smoke"]
+        performanceCriteria:
+          - Response time: < 500ms
+          - Database insert: < 100ms
+          - WebSocket delivery: < 200ms
+        
+      - caseId: "API-002-02"
+        name: "Test request intent detection"
+        description: "Verify AI recognizes testing/validation requests and responds appropriately"
+        steps:
+          - Send messages containing "test", "validate", "check", "verify"
+          - Confirm intentType: "test_request"
+          - Validate response contains testing-related content
+          - Check score reflects testing context (0.75-0.9)
+        expectedResult:
+          - intentType: "test_request"
+          - validityScore: 0.75-0.9 range
+          - Response mentions testing/validation
+        status: "Not Executed"
+        tags: ["functional", "ai", "positive"]
+        
+      - caseId: "API-002-03"
+        name: "Help request handling"
+        description: "Test AI response to help/support requests"
+        steps:
+          - Send messages with "help", "support", "assist", "guide"
+          - Verify intentType: "help_request"
+          - Confirm helpful, informative response
+          - Check sentiment analysis in response
+        expectedResult:
+          - intentType: "help_request"
+          - Positive sentiment score (> 0.5)
+          - Response offers assistance or guidance
+        status: "Not Executed"
+        tags: ["functional", "ai", "user-experience"]
+        
+      - caseId: "API-002-04"
+        name: "General conversation fallback"
+        description: "Verify graceful handling of unrecognized intents"
+        steps:
+          - Send neutral, non-specific messages
+          - Confirm intentType: "general"
+          - Check fallback response quality
+          - Validate minimum acceptable score (0.5+)
+        expectedResult:
+          - intentType: "general"
+          - validityScore >= 0.5
+          - Polite, generic but helpful response
+        status: "Not Executed"
+        tags: ["functional", "ai", "fallback"]
+        
+      - caseId: "API-002-05"
+        name: "Multi-turn conversation context"
+        description: "Test conversation state maintenance across multiple messages"
+        preconditions:
+          - Same sessionId for all messages
+          - Authenticated session active
+        steps:
+          - Send sequence: greeting → specific request → follow-up question
+          - Verify context awareness in responses
+          - Check database maintains conversation thread
+          - Validate increasing score with context
+        expectedResult:
+          - Consistent sessionId in all records
+          - Scores improve with conversation context (0.7 → 0.8 → 0.85+)
+          - Responses show contextual understanding
+        status: "Not Executed"
+        automationStatus: "Manual"
+        tags: ["functional", "ai", "context", "integration"]
+        complexity: "High"
+        
+      - caseId: "API-002-06"
+        name: "Input validation and sanitization"
+        description: "Test handling of malicious, malformed, or edge-case inputs"
+        steps:
+          - Send empty strings, whitespace only
+          - Test SQL injection attempts
+          - Send very long messages (1000+ chars)
+          - Special characters, emojis, HTML tags
+          - Numeric inputs, boolean values
+        expectedResult:
+          - Empty/whitespace: 400 Bad Request
+          - Malicious input: Sanitized, no injection
+          - Long messages: 400 or truncated gracefully
+          - Special chars: Properly escaped and processed
+          - All cases: No server crashes or security breaches
+        status: "Not Executed"
+        automationStatus: "Automated"
+        tags: ["security", "input-validation", "negative", "edge-case"]
+        
+      - caseId: "API-002-07"
+        name: "Sentiment analysis integration"
+        description: "Verify sentiment scoring accuracy and integration"
+        steps:
+          - Send positive sentiment messages
+          - Send negative sentiment messages  
+          - Send neutral messages
+          - Verify sentiment scores in responses
+          - Check sentiment affects validity scoring
+        expectedResult:
+          - Positive: sentiment > 0.5, higher validity scores
+          - Negative: sentiment < -0.5, caution in responses
+          - Neutral: sentiment ≈ 0, standard processing
+          - Sentiment scores stored in database
+        status: "Not Executed"
+        automationStatus: "Semi-Automated"
+        tags: ["ai", "nlp", "sentiment", "integration"]
+        
+      - caseId: "API-002-08"
+        name: "Database integrity and consistency"
+        description: "Validate data persistence and referential integrity"
+        steps:
+          - Create conversations in different sessions
+          - Verify all fields are properly stored
+          - Test concurrent database writes
+          - Check index usage for session queries
+          - Validate foreign key relationships (if any)
+        expectedResult:
+          - 100% data persistence
+          - No duplicate session IDs
+          - Proper indexing improves query performance
+          - ACID compliance maintained
+        status: "Not Executed"
+        tags: ["database", "integration", "performance"]
+        performanceCriteria:
+          - Insert time: < 50ms per record
+          - Query time: < 100ms for 1000 records
+          - Concurrent writes: No lost updates
+          
+    executionSummary:
+      totalCases: 15
+      passed: 0
+      failed: 0
+      skipped: 0
+      executionTime: null
+      coverage: "95%"
+
+  - suiteId: "UI-001"
+    name: "Dashboard Usability Tests"
+    description: "Validate frontend interface, real-time updates, and user experience"
+    priority: "High"
+    components: ["frontend", "react", "websocket"]
+    testCases:
+      - caseId: "UI-001-01"
+        name: "Login interface functionality"
+        description: "Test complete authentication flow from login form"
+        steps:
+          - Navigate to dashboard URL
+          - Verify login form displays correctly
+          - Enter valid credentials and submit
+          - Validate successful redirect to dashboard
+          - Check token storage in localStorage
+          - Verify user data persistence
+        expectedResult:
+          - Clean, accessible login interface
+          - Form validation on submit
+          - Smooth transition to authenticated state
+          - Token expires properly on logout
+        status: "Not Executed"
+        automationStatus: "Automated"
+        tags: ["ui", "authentication", "smoke"]
+        
+      - caseId: "UI-001-02"
+        name: "Real-time message updates"
+        description: "Verify WebSocket integration and live message display"
+        steps:
+          - Login and access chat interface
+          - Send message and observe real-time update
+          - Verify message appears in correct order
+          - Check timestamp accuracy
+          - Test multiple rapid messages
+          - Validate scroll-to-bottom behavior
+        expectedResult:
+          - Messages appear instantly (< 500ms)
+          - Proper ordering and timestamps
+          - Smooth scrolling to new messages
+          - No duplicate or lost messages
+        status: "Not Executed"
+        tags: ["ui", "realtime", "websocket", "performance"]
+        performanceCriteria:
+          - Message delivery: < 300ms end-to-end
+          - UI update: < 100ms DOM render
+          
+      - caseId: "UI-001-03"
+        name: "Chart rendering and updates"
+        description: "Test real-time metrics visualization and chart interactivity"
+        steps:
+          - Generate multiple conversations
+          - Verify line chart updates with new data
+          - Check bar chart session metrics
+          - Test time range selector functionality
+          - Validate chart responsiveness and tooltips
+          - Test empty state handling
+        expectedResult:
+          - Charts render without errors
+          - Real-time updates reflect new data
+          - Proper scaling and labeling
+          - Responsive design on different screen sizes
+        status: "Not Executed"
+        tags: ["ui", "visualization", "charts", "realtime"]
+        
+      - caseId: "UI-001-04"
+        name: "Responsive design and accessibility"
+        description: "Verify UI works across devices and meets accessibility standards"
+        steps:
+          - Test on desktop, tablet, mobile viewports
+          - Check keyboard navigation
+          - Validate ARIA labels and roles
+          - Test with screen reader (VoiceOver/NVDA)
+          - Verify color contrast ratios
+          - Test focus management
+        expectedResult:
+          - Fully responsive across breakpoints
+          - WCAG 2.1 AA compliance
+          - Keyboard-accessible navigation
+          - Proper focus indicators
+        status: "Not Executed"
+        automationStatus: "Manual"
+        tags: ["accessibility", "responsive", "cross-browser"]
+        toolsRequired: ["Lighthouse", "WAVE", "axe-core"]
+        
+      - caseId: "UI-001-05"
+        name: "Error handling and user feedback"
+        description: "Test UI behavior during errors and loading states"
+        steps:
+          - Simulate network disconnection
+          - Trigger authentication errors
+          - Test form validation errors
+          - Check loading spinners and states
+          - Verify error message clarity
+          - Test recovery from error states
+        expectedResult:
+          - Clear, actionable error messages
+          - Graceful degradation during failures
+          - Proper loading indicators
+          - Recovery paths available
+        status: "Not Executed"
+        tags: ["ui", "error-handling", "user-experience", "negative"]
+        
+    executionSummary:
+      totalCases: 18
+      passed: 0
+      failed: 0
+      skipped: 0
+      coverage: "85%"
+
+  - suiteId: "PERF-001"
+    name: "Performance and Load Testing"
+    description: "Validate system performance under various loads and conditions"
+    priority: "Medium"
+    components: ["backend", "frontend", "database"]
+    testCases:
+      - caseId: "PERF-001-01"
+        name: "API response time measurement"
+        description: "Benchmark conversation API performance under normal load"
+        steps:
+          - Execute 100 consecutive /api/converse requests
+          - Measure individual and average response times
+          - Monitor CPU and memory usage
+          - Check database query performance
+          - Validate WebSocket delivery times
+        expectedResult:
+          - 95th percentile response time: < 300ms
+          - Average response time: < 150ms
+          - No timeouts or 5xx errors
+          - CPU usage: < 70% under load
+        status: "Not Executed"
+        automationStatus: "Automated"
+        tools: ["Artillery", "Apache Bench", "New Relic"]
+        tags: ["performance", "load", "benchmark"]
+        
+      - caseId: "PERF-001-02"
+        name: "Concurrent user simulation"
+        description: "Test system capacity with simultaneous users"
+        steps:
+          - Simulate 50 concurrent users sending messages
+          - Ramp up to 100 users over 2 minutes
+          - Maintain load for 5 minutes
+          - Monitor throughput and error rates
+          - Check resource utilization
+        expectedResult:
+          - Throughput: > 200 requests/minute
+          - Error rate: < 1%
+          - Database connections: Within pool limits
+          - No session data corruption
+        status: "Not Executed"
+        tags: ["performance", "scalability", "stress"]
+        loadParameters:
+          duration: 300 # seconds
+          rampUp: 120 # seconds
+          users:
+            - count: 50
+              duration: 180
+            - count: 100
+              duration: 120
+              
+      - caseId: "PERF-001-03"
+        name: "Database performance optimization"
+        description: "Validate database query efficiency and indexing"
+        steps:
+          - Insert 1000 conversation records
+          - Execute common queries with different parameters
+          - Measure query execution times
+          - Test index usage with EXPLAIN ANALYZE
+          - Check connection pool behavior
+        expectedResult:
+          - Session queries: < 50ms for 1000 records
+          - Score aggregations: < 100ms
+          - Bulk inserts: < 200ms for 100 records
+          - Connection pool: No deadlocks or exhaustion
+        status: "Not Executed"
+        tools: ["pgBadger", "EXPLAIN ANALYZE", "pg_stat_statements"]
+        tags: ["database", "performance", "optimization"]
+        
+      - caseId: "

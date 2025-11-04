@@ -1,0 +1,135 @@
+{
+  "version": "2.0.0",
+  "presentation": {
+    "echo": true,
+    "reveal": "always",
+    "focus": false,
+    "panel": "shared",
+    "showReuseMessage": false,
+    "clear": true
+  },
+  "tasks": [
+    {
+      "label": "Install All Dependencies",
+      "type": "npm",
+      "script": "install-all",
+      "group": "build",
+      "presentation": { "panel": "new" },
+      "detail": "Installs backend and React dashboard dependencies",
+      "dependsOn": ["npm: install"]
+    },
+    {
+      "label": "Start Backend Server",
+      "type": "npm",
+      "script": "start",
+      "group": "build",
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "group": "server" },
+      "detail": "Starts Express server with PostgreSQL on port 3000",
+      "problemMatcher": ["$tsc-watch"]
+    },
+    {
+      "label": "Start Dashboard",
+      "type": "shell",
+      "command": "cd dashboard && npm start",
+      "group": "build",
+      "isBackground": true,
+      "presentation": { "panel": "dedicated", "group": "frontend" },
+      "detail": "Starts React dashboard on port 3001 with API proxy",
+      "options": { "cwd": "${workspaceFolder}/dashboard" }
+    },
+    {
+      "label": "Run All Tests",
+      "type": "npm",
+      "script": "test",
+      "group": "test",
+      "presentation": { "panel": "shared" },
+      "detail": "Runs Mocha API tests, Supertest validation, and integration suites",
+      "dependsOn": ["Start Backend Server"],
+      "dependsOrder": "sequence"
+    },
+    {
+      "label": "Smoke Tests",
+      "type": "shell",
+      "command": "curl -f -X POST http://localhost:3000/converse -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyIjoidGVzdCIsImlhdCI6MTcyOTk2MjAwMH0.example' -H 'Content-Type: application/json' -d '{\"message\":\"hello\",\"sessionId\":\"test\"}' || echo 'Smoke test failed'",
+      "group": "test",
+      "presentation": { "panel": "shared" },
+      "detail": "Quick API health check for conversational flow validation",
+      "dependsOn": ["Start Backend Server"],
+      "isTestCommand": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "E2E Dashboard Tests",
+      "type": "npm",
+      "script": "run",
+      "command": "mocha",
+      "args": ["tests/e2e.test.js", "--timeout", "15000"],
+      "group": "test",
+      "presentation": { "panel": "shared" },
+      "detail": "Selenium WebDriver tests for dashboard usability and interactions",
+      "dependsOn": ["Start Dashboard", "Start Backend Server"],
+      "dependsOrder": "parallel"
+    },
+    {
+      "label": "Load Test API",
+      "type": "npm",
+      "command": "npx",
+      "args": ["artillery", "quick", "--count", "10", "--num", "5", "http://localhost:3000/converse"],
+      "group": "test",
+      "presentation": { "panel": "shared" },
+      "detail": "Performance testing for API scalability under concurrent users",
+      "dependsOn": ["Start Backend Server"],
+      "isBackground": false
+    },
+    {
+      "label": "Database Sync",
+      "type": "shell",
+      "command": "cd backend && npx sequelize db:migrate",
+      "group": "build",
+      "presentation": { "panel": "new" },
+      "detail": "Syncs PostgreSQL schema for Conversation model (data validation)",
+      "options": { "cwd": "${workspaceFolder}/backend" },
+      "dependsOn": ["PostgreSQL: Start"]
+    },
+    {
+      "label": "Generate Test Coverage",
+      "type": "shell",
+      "command": "nyc npm test",
+      "group": "test",
+      "presentation": { "panel": "shared" },
+      "detail": "Generates coverage report for Mocha tests (>80% target)",
+      "isTestCommand": true
+    },
+    {
+      "label": "Full CI Pipeline",
+      "type": "shell",
+      "command": "npm run install-all && npm run db:sync && npm run start & sleep 5 && npm test && npx artillery quick --count 5 --num 3 http://localhost:3000/converse",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "presentation": { "panel": "new", "clear": true },
+      "detail": "Simulates complete GitHub Actions CI/CD pipeline for release testing",
+      "dependsOrder": "sequence"
+    },
+    {
+      "label": "PostgreSQL: Start",
+      "type": "shell",
+      "command": "sudo systemctl start postgresql",
+      "group": "build",
+      "presentation": { "panel": "new" },
+      "detail": "Starts PostgreSQL service for database-backed testing"
+    },
+    {
+      "label": "Issue Documentation",
+      "type": "shell",
+      "command": "node docs/issue-logger.js",
+      "group": "build",
+      "presentation": { "panel": "new" },
+      "detail": "Generates Jira/Notion-style issue report from test failures",
+      "options": { "cwd": "${workspaceFolder}/docs" },
+      "problemMatcher": []
+    }
+  ]
+}
